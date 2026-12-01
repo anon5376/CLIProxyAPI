@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,8 +114,13 @@ func TestMalformedConfigExitsWithFailure(t *testing.T) {
 }
 
 func TestTUIClientFailureExitsWithFailure(t *testing.T) {
+	// A transient management failure reaches the normal TUI startup path.
+	management := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer management.Close()
 	dir := t.TempDir()
-	configPath := writeTestServerConfig(t, dir, 18317)
+	configPath := writeTestServerConfig(t, dir, management.Listener.Addr().(*net.TCPAddr).Port)
 	command, stdout, stderr := newServerExitCommand(t, dir, "--config", configPath, "--tui")
 	errRun := command.Run()
 	if command.ProcessState == nil || command.ProcessState.ExitCode() != 1 {
