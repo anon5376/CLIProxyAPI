@@ -159,6 +159,22 @@ comments. Historical API paths remain usable. Home configuration publishers
 need matching client schema support before emitting the new path; older YAML
 payloads remain readable.
 
+## Preview a chat route
+
+With `MANAGEMENT_PASSWORD` set to the running proxy's management key, this command previews `MODEL` on localhost.
+
+```sh
+cli-proxy-api route-preview --management-base-url http://127.0.0.1:8317 MODEL
+```
+
+The command shows the requested alias and each eligible provider, upstream model
+and opaque account index. A configured upstream URL contributes its origin.
+The account index also appears in the chat response's `X-CPA-TRACE-ID`.
+Preview uses current routing state without making an inference request or
+advancing account or model rotation. The `deferred` field explains choices
+that depend on the actual request or scheduler. A later configuration change,
+cooldown or concurrent request can change the result.
+
 ## Operational endpoints
 
 All paths below are relative to `/v8/management`. Request and response bodies
@@ -170,6 +186,7 @@ retain the corresponding business operation's fields.
 | `/server/server-id` | GET | Get the active deployment UUID. |
 | `/server/latest-version` | GET | Get latest release information. |
 | `/requests/api-call` | POST | Make an authenticated upstream call. |
+| `/routing/preview?model=<alias>` | GET | Explain the eligible first routes for a fresh chat completion. |
 | `/routing/cooldown/reset` | POST | Clear credential cooldown. |
 | `/routing/model-definitions/<channel>` | GET | Get model definitions. |
 | `/observability/logs` | GET, DELETE | Read or clear application logs. |

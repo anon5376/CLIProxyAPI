@@ -2863,59 +2863,53 @@ func (m *Manager) HasAlternativeTargetForModel(ctx context.Context, providers []
 	if m.HomeEnabled() {
 		return m.hasAlternativeHomeTargetForModel(ctx, model, opts, excludedAuthID)
 	}
-	normalized := m.normalizeProviders(providers)
-	providerSet := make(map[string]struct{}, len(normalized))
-	for _, provider := range normalized {
-		p := canonicalSchedulingProvider(provider)
-		if p == "" {
-			continue
-		}
-		if _, ok := m.Executor(p); !ok {
-			continue
-		}
-		providerSet[p] = struct{}{}
-	}
-	if len(providerSet) == 0 {
-		return false
-	}
-	eligibility := authSelectionEligibilityForRequest(ctx, opts)
-	modelKey := canonicalModelKey(model)
-	registryRef := registry.GetGlobalRegistry()
-
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	candidates := make([]*Auth, 0, len(m.auths))
-	for _, candidate := range m.auths {
-		if isAuthDisabled(candidate) {
-			continue
+	available, err := m.availableMixedRouteAuthsLocked(ctx, providers, model, opts, excludedAuthID, false)
+	return err == nil && len(available) > 0
+}
+
+func schedulingProviderSet(providers []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(providers))
+	for _, provider := range providers {
+		if key := canonicalSchedulingProvider(provider); key != "" {
+			set[key] = struct{}{}
 		}
-		candidateID := strings.TrimSpace(candidate.ID)
-		if candidateID == "" || candidateID == excludedAuthID {
-			continue
-		}
-		if !eligibility.allows(candidate) {
-			continue
-		}
-		providerKey := canonicalSchedulingProvider(executorKeyFromAuth(candidate))
-		if providerKey == "" {
-			continue
-		}
-		if _, ok := providerSet[providerKey]; !ok {
-			continue
-		}
-		if _, ok := m.executorLocked(providerKey); !ok {
-			continue
-		}
-		if modelKey != "" && !m.authSupportsRouteModel(registryRef, candidate, model) {
-			continue
-		}
-		candidates = append(candidates, candidate)
 	}
-	if len(candidates) == 0 {
+	return set
+}
+
+// matchesMixedRouteLocked checks the same registration, provider and model constraints
+// before a credential enters the selector or is reported as a possible route.
+func (m *Manager) matchesMixedRouteLocked(candidate *Auth, providers map[string]struct{}, model string, eligibility authSelectionEligibility) bool {
+	if isAuthDisabled(candidate) || !eligibility.allows(candidate) {
 		return false
 	}
-	available, _, errAvailable := m.availableAuthsForSelector(ctx, m.selector, candidates, "mixed", model, time.Now(), false, opts.Headers)
-	return errAvailable == nil && len(available) > 0
+	key := canonicalSchedulingProvider(executorKeyFromAuth(candidate))
+	if _, ok := providers[key]; !ok {
+		return false
+	}
+	if _, ok := m.executorLocked(key); !ok {
+		return false
+	}
+	return m.authSupportsRouteModel(registry.GetGlobalRegistry(), candidate, model)
+}
+
+func (m *Manager) availableMixedRouteAuthsLocked(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, excludedID string, allPriorities bool) ([]*Auth, error) {
+	set := schedulingProviderSet(providers)
+	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	candidates := make([]*Auth, 0, len(m.auths))
+	for _, candidate := range m.auths {
+		if candidate == nil {
+			continue
+		}
+		id := strings.TrimSpace(candidate.ID)
+		if id != "" && id != excludedID && m.matchesMixedRouteLocked(candidate, set, model, eligibility) {
+			candidates = append(candidates, candidate)
+		}
+	}
+	available, _, err := m.availableAuthsForSelector(ctx, m.selector, candidates, "mixed", model, time.Now(), allPriorities, opts.Headers)
+	return available, err
 }
 
 func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, string, error) {
@@ -2931,14 +2925,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 	eligibility := authSelectionEligibilityForRequest(ctx, opts)
 
-	providerSet := make(map[string]struct{}, len(providers))
-	for _, provider := range providers {
-		p := canonicalSchedulingProvider(provider)
-		if p == "" {
-			continue
-		}
-		providerSet[p] = struct{}{}
-	}
+	providerSet := schedulingProviderSet(providers)
 	if len(providerSet) == 0 {
 		return nil, nil, "", &Error{Code: "provider_not_found", Message: "no provider supplied"}
 	}
@@ -2948,15 +2935,6 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 	selector := m.selector
 	opts.Metadata[cliproxyexecutor.SessionAffinityModelMetadataKey] = selectionArgForSelector(selector, model)
 	candidates := make([]*Auth, 0, len(m.auths))
-	modelKey := strings.TrimSpace(model)
-	// Always use base model name (without thinking suffix) for auth matching.
-	if modelKey != "" {
-		parsed := thinking.ParseSuffix(modelKey)
-		if parsed.ModelName != "" {
-			modelKey = strings.TrimSpace(parsed.ModelName)
-		}
-	}
-	registryRef := registry.GetGlobalRegistry()
 	affinitySelector, hasAffinity := selector.(*SessionAffinitySelector)
 	trackTransientAffinity := hasAffinity && affinitySelector != nil && (affinitySelector.rebindOnQuotaOnly || affinitySelector.rebindOnNever)
 	_, weighted := selector.(*WeightedRoundRobinSelector)
@@ -2969,26 +2947,10 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		affinityCandidates = make([]*Auth, 0, len(m.auths))
 	}
 	for _, candidate := range m.auths {
-		if isAuthDisabled(candidate) {
+		if !trackPinnedAccounting && pinnedAuthID != "" && (candidate == nil || candidate.ID != pinnedAuthID) {
 			continue
 		}
-		if !trackPinnedAccounting && pinnedAuthID != "" && candidate.ID != pinnedAuthID {
-			continue
-		}
-		if !eligibility.allows(candidate) {
-			continue
-		}
-		providerKey := canonicalSchedulingProvider(executorKeyFromAuth(candidate))
-		if providerKey == "" {
-			continue
-		}
-		if _, ok := providerSet[providerKey]; !ok {
-			continue
-		}
-		if _, ok := m.executorLocked(providerKey); !ok {
-			continue
-		}
-		if modelKey != "" && !m.authSupportsRouteModel(registryRef, candidate, model) {
+		if !m.matchesMixedRouteLocked(candidate, providerSet, model, eligibility) {
 			continue
 		}
 		_, used := tried[candidate.ID]

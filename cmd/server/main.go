@@ -84,6 +84,38 @@ func logStartupErrorf(format string, args ...any) {
 func run() (exitStatus int) {
 	log.SetOutput(os.Stderr)
 
+	if len(os.Args) > 1 && os.Args[1] == "route-preview" {
+		flags := flag.NewFlagSet("route-preview", flag.ContinueOnError)
+		baseURL := flags.String("management-base-url", "http://127.0.0.1:8317", "Running proxy management URL")
+		flags.Usage = func() {
+			fmt.Fprintln(os.Stderr, "Usage: cli-proxy-api route-preview [--management-base-url URL] MODEL")
+			fmt.Fprintln(os.Stderr, "Set MANAGEMENT_PASSWORD to the proxy's management key.")
+			flags.PrintDefaults()
+		}
+		if errParse := flags.Parse(os.Args[2:]); errParse != nil {
+			if errors.Is(errParse, flag.ErrHelp) {
+				return 0
+			}
+			return 2
+		}
+		if flags.NArg() != 1 || strings.TrimSpace(flags.Arg(0)) == "" {
+			flags.Usage()
+			return 2
+		}
+		password := os.Getenv("MANAGEMENT_PASSWORD")
+		if strings.TrimSpace(password) == "" {
+			fmt.Fprintln(os.Stderr, "Set MANAGEMENT_PASSWORD to the running proxy's management key.")
+			return 1
+		}
+		preview, errPreview := tui.NewClientWithBaseURL(*baseURL, password).PreviewRoute(flags.Arg(0))
+		if errPreview != nil {
+			fmt.Fprintln(os.Stderr, errPreview)
+			return 1
+		}
+		fmt.Fprintln(os.Stdout, string(preview))
+		return 0
+	}
+
 	if len(os.Args) > 1 && os.Args[1] == "discover" {
 		discoverFlags := flag.NewFlagSet("discover", flag.ExitOnError)
 		timeoutSec := discoverFlags.Int("timeout", 3, "Discovery timeout in seconds")
@@ -183,6 +215,7 @@ func run() (exitStatus int) {
 	flag.CommandLine.Usage = func() {
 		out := flag.CommandLine.Output()
 		_, _ = fmt.Fprintf(out, "Usage of %s\n", os.Args[0])
+		fmt.Fprintln(out, "  route-preview [--management-base-url URL] MODEL\n    Explain a chat route on the running proxy (requires MANAGEMENT_PASSWORD)")
 		flag.CommandLine.VisitAll(func(f *flag.Flag) {
 			if f.Name == "password" {
 				return

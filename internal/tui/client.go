@@ -167,6 +167,31 @@ func (c *Client) get(path string) ([]byte, error) {
 	return data, nil
 }
 
+// PreviewRoute fetches a route explanation without invoking inference.
+func (c *Client) PreviewRoute(model string) ([]byte, error) {
+	data, code, _, err := c.doRequest(http.MethodGet, "/v8/management/routing/preview?model="+url.QueryEscape(model), nil)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		var failure struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(data, &failure) == nil && failure.Error.Code == "model_not_found" {
+			return nil, fmt.Errorf("%s. List available model IDs with GET /v1/models", failure.Error.Message)
+		}
+		return nil, fmt.Errorf("route preview: HTTP %d: %s", code, strings.TrimSpace(string(data)))
+	}
+	var result map[string]any
+	if errDecode := json.Unmarshal(data, &result); errDecode != nil || result["requested_model"] != strings.TrimSpace(model) {
+		return nil, fmt.Errorf("invalid route preview from management API")
+	}
+	return json.MarshalIndent(result, "", "  ")
+}
+
 func (c *Client) put(path string, body io.Reader) ([]byte, error) {
 	data, code, _, err := c.doRequest("PUT", path, body)
 	if err != nil {
