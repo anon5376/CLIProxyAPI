@@ -3956,7 +3956,7 @@ func (m *Manager) tryRefreshVerifyAuthAfterUnauthorized(ctx context.Context, aut
 		return latest, false, verifyCredentialSupersededError()
 	}
 	if errRefresh != nil || refreshed == nil {
-		log.Debugf("credential refresh during verification failed for %s (%s): %v", auth.Provider, auth.ID, errRefresh)
+		log.Debugf("credential refresh during verification failed for %s (%s): %v", auth.Provider, auth.ID, refreshErrorForLog(auth.Provider, errRefresh))
 		latest, okLatest := m.GetByID(auth.ID)
 		if !okLatest || latest == nil {
 			return nil, false, verifyCredentialRemovedError()

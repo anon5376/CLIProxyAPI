@@ -11,6 +11,7 @@ import (
 	devinauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/devin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/browser"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -242,7 +243,7 @@ waitForResult:
 			manualInputCh = nil
 			manualInputErrCh = nil
 			if errInput != nil {
-				log.Debugf("manual input prompt error: %v", errInput)
+				log.Debugf("manual input prompt error: %s", logging.SafeErrorDiagnostic(errInput))
 			}
 		}
 	}

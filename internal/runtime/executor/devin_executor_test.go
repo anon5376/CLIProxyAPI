@@ -764,6 +764,55 @@ func TestDevinExecutor_Refresh(t *testing.T) {
 	}
 }
 
+func TestDevinExecutorRefreshRedactsCredentialsInLog(t *testing.T) {
+	const (
+		bearerToken  = "fake-bearer-token-for-test"
+		refreshToken = "fake-refresh-token-for-test"
+		apiKey       = "fake-api-key-for-test"
+		sessionToken = "devin-session-token$fake-devin-token-for-test"
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != devinauth.DevinGetUserStatusPath {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = fmt.Fprintf(w, `Bearer %s {"refresh_token":%q,"api_key":%q} %s`, bearerToken, refreshToken, apiKey, sessionToken)
+	}))
+	t.Cleanup(server.Close)
+
+	auth := &cliproxyauth.Auth{
+		ID:         "devin-refresh-redaction-test",
+		Provider:   "devin",
+		Attributes: map[string]string{"api_key": sessionToken, "base_url": server.URL},
+	}
+	exec := NewDevinExecutor(&config.Config{})
+	var output bytes.Buffer
+	func() {
+		logger := log.StandardLogger()
+		previousOutput := logger.Out
+		logger.SetOutput(&output)
+		defer logger.SetOutput(previousOutput)
+		if _, errRefresh := exec.Refresh(t.Context(), auth); errRefresh == nil {
+			t.Fatal("refresh succeeded despite upstream failure")
+		}
+	}()
+	logged := output.String()
+	if !strings.Contains(logged, auth.ID) || !strings.Contains(logged, "502") {
+		t.Fatal("refresh failure log is missing the auth ID or upstream status")
+	}
+	for _, credential := range []struct{ name, value string }{
+		{"bearer token", bearerToken},
+		{"refresh token", refreshToken},
+		{"API key", apiKey},
+		{"Devin session token", sessionToken},
+	} {
+		if strings.Contains(logged, credential.value) {
+			t.Errorf("refresh failure log exposed the %s", credential.name)
+		}
+	}
+}
+
 func TestDevinExecutor_MaxCompletionTokensClamping(t *testing.T) {
 	reg := registry.GetGlobalRegistry()
 	clientID := "test-devin-clamp-client"
@@ -2291,6 +2340,44 @@ func TestDevinExecutor_PrepareDevinHTTPRequest_ObfuscatesCodeModeExecDescription
 		if !strings.Contains(raw, "an session ID") || !strings.Contains(raw, "to a existing unified") {
 			t.Fatalf("%s missing obfuscated exec_command/write_stdin phrase: %s", label, raw)
 		}
+	}
+}
+
+func TestDevinExecutorRequestLogRedactsCredentials(t *testing.T) {
+	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fake-devin-session"}}
+	exec := NewDevinExecutor(&config.Config{})
+	for _, tc := range []struct{ name, prompt, secret string }{
+		{"ordinary", "Keep this context.", ""},
+		{"bearer", "Bearer fake-bearer-from-request", "fake-bearer-from-request"},
+		{"embedded JSON", `{"refresh_token":"fake-refresh-from-request"}`, "fake-refresh-from-request"},
+		{"API key", "api_key=fake-key-from-request", "fake-key-from-request"},
+		{"Devin session", "devin-session-token$fake-session-from-request", "fake-session-from-request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := cliproxyexecutor.Request{
+				Model:   "devin/swe-2",
+				Payload: []byte(fmt.Sprintf(`{"input":[{"type":"user_input","content":%q}]}`, tc.prompt)),
+			}
+			httpReq, _, logBody, errPrepare := exec.prepareDevinHTTPRequest(t.Context(), auth, request, cliproxyexecutor.Options{})
+			if errPrepare != nil {
+				t.Fatal("failed to prepare Devin request")
+			}
+			t.Cleanup(func() { _ = httpReq.Body.Close() })
+			_, wire, errRead := helps.ReadConnectFrame(httpReq.Body)
+			if errRead != nil || !bytes.Contains(wire, []byte(tc.prompt)) {
+				t.Fatal("outbound request did not preserve the prompt")
+			}
+			if !ojson.ValidBytes(logBody) {
+				t.Fatal("request log is invalid JSON")
+			}
+			if tc.secret == "" {
+				if !bytes.Contains(logBody, []byte(tc.prompt)) {
+					t.Error("request log omitted an ordinary prompt")
+				}
+			} else if bytes.Contains(logBody, []byte(tc.secret)) {
+				t.Error("request log exposed a credential")
+			}
+		})
 	}
 }
 

@@ -15,12 +15,15 @@ import (
 const (
 	diagnosticLogRuneLimit     = 300
 	diagnosticLogScanRuneLimit = 600
+	credentialFieldName        = `(?:access[\s_-]*token|refresh[\s_-]*token|session[\s_-]*token|id[\s_-]*token|api[\s_-]*key|client[\s_-]*secret|private[\s_-]*key|code[\s_-]*verifier|proxy[\s_-]*authorization|authorization|password|credential|token|secret)`
 )
 
 var (
 	accessTokenExpiredLogPattern  = regexp.MustCompile(`(?i)access token expired`)
-	sensitiveLogAssignmentPattern = regexp.MustCompile(`(?i)(["']?(?:access[\s_-]*token|refresh[\s_-]*token|id[\s_-]*token|api[\s_-]*key|client[\s_-]*secret|private[\s_-]*key|proxy[\s_-]*authorization|authorization|password|credential|token|secret)["']?\s*[:=]\s*)(?:(?:bearer|basic)\s+[^\s,;]+|"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s,;&}\]]+)`)
+	sensitiveLogAssignmentPattern = regexp.MustCompile(`(?i)(["']?` + credentialFieldName + `["']?\s*[:=]\s*)(?:(?:bearer|basic)\s+[^\s,;]+|"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s,;&}\]]+)`)
+	sensitiveBodyFieldPattern     = regexp.MustCompile(`(?i)` + credentialFieldName + `(?:\\*["'])?\s*[:=]`)
 	authorizationLogPattern       = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s,;]+`)
+	opaqueCredentialLogPattern    = regexp.MustCompile(`\b(?:devin-session-token(?:\$|%24)[A-Za-z0-9._+/=$-]+|sk-[A-Za-z0-9._-]{16,}|ya29\.[A-Za-z0-9._-]+|1//[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)`)
 	urlUserinfoLogPattern         = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
 	diagnosticStatusPattern       = regexp.MustCompile(`(?i)\bstatus(?:\s+code)?\s*[:=]?\s*([1-5][0-9]{2})\b`)
 )
@@ -43,8 +46,18 @@ func SafeDiagnosticForLog(message string) string {
 	excerpt = urlUserinfoLogPattern.ReplaceAllString(excerpt, `${1}[REDACTED]@`)
 	excerpt = sensitiveLogAssignmentPattern.ReplaceAllString(excerpt, `${1}"[REDACTED]"`)
 	excerpt = authorizationLogPattern.ReplaceAllString(excerpt, `${1} [REDACTED]`)
-
+	excerpt = opaqueCredentialLogPattern.ReplaceAllString(excerpt, "[REDACTED]")
 	return truncateDiagnosticLogExcerpt(excerpt, sourceTruncated)
+}
+
+// RedactBodyForLog omits a body containing credential markers. A credential
+// value can span nested or escaped JSON, so a partial excerpt is unsafe.
+func RedactBodyForLog(body []byte) []byte {
+	if sensitiveBodyFieldPattern.Match(body) || authorizationLogPattern.Match(body) ||
+		opaqueCredentialLogPattern.Match(body) || urlUserinfoLogPattern.Match(body) {
+		return []byte(`{"redacted":"credential material"}`)
+	}
+	return body
 }
 
 // SafeErrorDiagnostic extracts only allowlisted failure signals from an

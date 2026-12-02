@@ -15,6 +15,7 @@ import (
 	baseauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	internallogging "github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
@@ -1567,7 +1568,7 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, e
 	log.Debugf("unauthorized response for %s (%s), refreshing credentials before fallback", auth.Provider, auth.ID)
 	refreshed, errRefresh := m.refreshAuthForRequest(ctx, auth.ID, failedToken)
 	if errRefresh != nil || refreshed == nil {
-		log.Debugf("credential refresh before fallback failed for %s (%s): %v", auth.Provider, auth.ID, errRefresh)
+		log.Debugf("credential refresh before fallback failed for %s (%s): %v", auth.Provider, auth.ID, refreshErrorForLog(auth.Provider, errRefresh))
 		return auth, false
 	}
 	if failedToken != "" && authAccessTokenForRequest(ctx, refreshed, clientHeaders...) == failedToken && (refreshed.RejectedAccessToken == failedToken || refreshed.RejectedSIWCAccessToken == failedToken) {
@@ -1589,6 +1590,13 @@ func invalidGrantBackoffDuration(failures int) time.Duration {
 		return invalidGrantBackoffMax
 	}
 	return backoff
+}
+
+func refreshErrorForLog(provider string, err error) any {
+	if err != nil && strings.EqualFold(strings.TrimSpace(provider), "devin") {
+		return internallogging.SafeErrorDiagnostic(err)
+	}
+	return err
 }
 
 func (m *Manager) refreshAuth(ctx context.Context, id string) {
@@ -1895,7 +1903,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 			}
 		}
 	}
-	log.Debugf("refreshed %s, %s, %v", auth.Provider, auth.ID, err)
+	log.Debugf("refreshed %s, %s, %v", auth.Provider, auth.ID, refreshErrorForLog(auth.Provider, err))
 	if err != nil {
 		unauthorized := isUnauthorizedError(err)
 		invalidGrant := isInvalidGrantError(err)

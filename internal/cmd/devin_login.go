@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -31,7 +32,7 @@ func DoDevinLogin(cfg *config.Config, options *LoginOptions) {
 
 	record, savedPath, err := manager.Login(context.Background(), "devin", cfg, authOpts)
 	if err != nil {
-		log.Errorf("Devin authentication failed: %v", err)
+		log.Errorf("Devin authentication failed: %s", logging.SafeErrorDiagnostic(err))
 		return
 	}
 
