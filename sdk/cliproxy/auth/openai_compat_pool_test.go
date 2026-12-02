@@ -753,6 +753,7 @@ func TestManagerExecute_OpenAICompatAliasPoolBlockedAuthDoesNotConsumeRetryBudge
 		Provider: openAICompatPoolProviderKey,
 		Status:   StatusActive,
 		Attributes: map[string]string{
+			"priority":     "10",
 			"api_key":      "bad-key",
 			"compat_name":  "pool",
 			"provider_key": openAICompatPoolProviderKey,
@@ -795,6 +796,16 @@ func TestManagerExecute_OpenAICompatAliasPoolBlockedAuthDoesNotConsumeRetryBudge
 			Success:  false,
 			Error:    modelSupportErr,
 		})
+	}
+
+	routes, _, errPreview := m.PreviewRoutes(context.Background(), []string{openAICompatPoolProviderKey}, alias)
+	if errPreview != nil || len(routes) != 2 {
+		t.Fatalf("preview of lower priority fallback: got %d routes, err=%v", len(routes), errPreview)
+	}
+	for _, route := range routes {
+		if route.AuthIndex != goodAuth.EnsureIndex() {
+			t.Fatal("preview included an account whose entire upstream model pool was blocked")
+		}
 	}
 
 	resp, err := m.Execute(context.Background(), []string{openAICompatPoolProviderKey}, cliproxyexecutor.Request{Model: alias}, cliproxyexecutor.Options{})
