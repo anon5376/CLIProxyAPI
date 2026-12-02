@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	devinauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/devin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	internalsignature "github.com/router-for-me/CLIProxyAPI/v8/internal/signature"
@@ -158,7 +159,7 @@ func (e *DevinExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 
 	status, err := authService.FetchUserStatus(ctx, sessionToken, deviceSeed)
 	if err != nil {
-		log.Warnf("devin executor: failed to refresh user status for %s: %v", auth.ID, err)
+		log.Warnf("devin executor: failed to refresh user status for %s: %s", auth.ID, logging.SafeErrorDiagnostic(err))
 		return auth, err
 	}
 
@@ -258,7 +259,7 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 
 	authID, authLabel, authType, authValue := devinAuthLogFields(auth)
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{
-		URL:       httpReq.URL.String(),
+		URL:       logging.SafeDiagnosticForLog(httpReq.URL.String()),
 		Method:    http.MethodPost,
 		Headers:   httpReq.Header.Clone(),
 		Body:      logBody,
@@ -277,14 +278,14 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 	defer func() {
 		if errClose := httpResp.Body.Close(); errClose != nil {
-			log.Errorf("devin executor: close response body error: %v", errClose)
+			log.Errorf("devin executor: close response body error: %s", logging.SafeErrorDiagnostic(errClose))
 		}
 	}()
 
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		errData, errRead := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
-		helps.AppendAPIResponseChunk(ctx, e.cfg, errData)
+		helps.AppendAPIResponseChunk(ctx, e.cfg, logging.RedactBodyForLog(errData))
 		if errRead != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 		}
@@ -385,7 +386,7 @@ func (e *DevinExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 
 	authID, authLabel, authType, authValue := devinAuthLogFields(auth)
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{
-		URL:       httpReq.URL.String(),
+		URL:       logging.SafeDiagnosticForLog(httpReq.URL.String()),
 		Method:    http.MethodPost,
 		Headers:   httpReq.Header.Clone(),
 		Body:      logBody,
@@ -406,7 +407,7 @@ func (e *DevinExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		errData, errRead := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
 		_ = httpResp.Body.Close()
-		helps.AppendAPIResponseChunk(ctx, e.cfg, errData)
+		helps.AppendAPIResponseChunk(ctx, e.cfg, logging.RedactBodyForLog(errData))
 		if errRead != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 		}
@@ -428,7 +429,7 @@ func (e *DevinExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 		defer cancelStream()
 		defer func() {
 			if errClose := httpResp.Body.Close(); errClose != nil {
-				log.Errorf("devin executor: close stream body error: %v", errClose)
+				log.Errorf("devin executor: close stream body error: %s", logging.SafeErrorDiagnostic(errClose))
 			}
 		}()
 
@@ -543,7 +544,7 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 		return nil, "", nil, err
 	}
 
-	return httpReq, chatModelUID, logBody, nil
+	return httpReq, chatModelUID, logging.RedactBodyForLog(logBody), nil
 }
 
 const maxDevinToolCalls = 128
@@ -686,7 +687,11 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			firstStreamEvent = false
 			helps.AppendAPIResponseChunk(ctx, e.cfg, []byte("=== INTERMEDIATE INTERACTIONS STREAM ===\n"))
 		}
-		helps.AppendAPIResponseChunk(ctx, e.cfg, append(append([]byte{}, trimmed...), '\n'))
+		loggedEvent := trimmed
+		if isFailedEvent {
+			loggedEvent = logging.RedactBodyForLog(trimmed)
+		}
+		helps.AppendAPIResponseChunk(ctx, e.cfg, append(append([]byte{}, loggedEvent...), '\n'))
 
 		if responseFormat == sdktranslator.FormatInteractions {
 			frame := []byte(fmt.Sprintf("data: %s\n\n", string(trimmed)))
@@ -1061,7 +1066,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 				break
 			}
 			streamErr = errRead
-			log.Warnf("devin executor: stream read error: %v", errRead)
+			log.Warnf("devin executor: stream read error: %s", logging.SafeErrorDiagnostic(errRead))
 			break
 		}
 		streamFrameCount++
@@ -1070,7 +1075,8 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		if flag&helps.ConnectFlagEndStream != 0 {
 			code, errTrailer := helps.ParseDevinTrailerError(payload)
 			if errTrailer != nil {
-				trailerStatus := fmt.Sprintf("trailer_error(%d): %s", code, errTrailer.Error())
+				diagnostic := logging.SafeErrorDiagnostic(errTrailer)
+				trailerStatus := fmt.Sprintf("trailer_error(%d): %s", code, diagnostic)
 				if patchDiagnostics.HasPatchActivity() {
 					patchErr := applyPatchErr("devin_trailer_error")
 					chunks := helps.FinalizeApplyPatchStream(translateParam)
@@ -1098,9 +1104,9 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 				}
 				trailerErr := devinTrailerStatusError(code, errTrailer.Error(), auth)
 				publishDevinUsageFailure(ctx, reporter, finalUsage, trailerErr)
-				log.Warnf("devin executor: trailer error (%d): %v", code, errTrailer)
+				log.Warnf("devin executor: trailer error (%d): %s", code, diagnostic)
 				helps.RecordAPIResponseError(ctx, e.cfg, trailerErr)
-				appendStreamResponseSummary(fmt.Sprintf("trailer_error(%d): %s", code, errTrailer.Error()))
+				appendStreamResponseSummary(trailerStatus)
 				if createdSent {
 					failedDoc := ojson.NewDoc([]byte(`{"event_type":"response.failed","error":{"message":"","code":""}}`))
 					_ = failedDoc.Set("error.message", errTrailer.Error())
@@ -1116,7 +1122,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 
 		frameRes, errParse := helps.ParseDevinFrame(payload)
 		if errParse != nil {
-			log.Debugf("devin executor: parse frame error: %v", errParse)
+			log.Debugf("devin executor: parse frame error: %s", logging.SafeErrorDiagnostic(errParse))
 			continue
 		}
 		if frameRes.StopReason != 0 {
@@ -1310,7 +1316,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		summaryStatus := "premature_eof_before_eos"
 		if streamErr != nil {
 			reason = "devin_stream_read_error"
-			summaryStatus = fmt.Sprintf("read_error: %v", streamErr)
+			summaryStatus = "read_error: " + logging.SafeErrorDiagnostic(streamErr)
 		}
 		patchErr := applyPatchErr(reason)
 		patchErr.streamTruncated = true
@@ -1351,7 +1357,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		}
 		publishDevinUsageFailure(ctx, reporter, finalUsage, errOut)
 		helps.RecordAPIResponseError(ctx, e.cfg, errOut)
-		appendStreamResponseSummary(fmt.Sprintf("read_error: %v", streamErr))
+		appendStreamResponseSummary("read_error: " + logging.SafeErrorDiagnostic(streamErr))
 		if createdSent {
 			failedDoc := ojson.NewDoc([]byte(`{"event_type":"response.failed","error":{"message":"","code":"stream_read_error"}}`))
 			_ = failedDoc.Set("error.message", streamErr.Error())
@@ -1562,7 +1568,7 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 			}
 			toolCallsSoFar := getToolCalls()
 			respLog := &helps.DevinUpstreamResponseLog{
-				Status:                fmt.Sprintf("read_error: %v", errRead),
+				Status:                "read_error: " + logging.SafeErrorDiagnostic(errRead),
 				FramesCount:           framesCount,
 				Content:               getAllContentText(),
 				Thinking:              strings.Join(thinkingParts, ""),
@@ -1588,7 +1594,7 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 			code, errTrailer := helps.ParseDevinTrailerError(payload)
 			if errTrailer != nil {
 				respLog := &helps.DevinUpstreamResponseLog{
-					Status:                fmt.Sprintf("trailer_error(%d): %s", code, errTrailer.Error()),
+					Status:                fmt.Sprintf("trailer_error(%d): %s", code, logging.SafeErrorDiagnostic(errTrailer)),
 					FramesCount:           framesCount,
 					Content:               getAllContentText(),
 					Thinking:              strings.Join(thinkingParts, ""),
