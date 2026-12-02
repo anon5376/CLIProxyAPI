@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/MoeForge/moego/base64"
 	"github.com/MoeForge/moego/regexp"
 )
 
@@ -23,6 +25,7 @@ var (
 	sensitiveLogAssignmentPattern = regexp.MustCompile(`(?i)(["']?` + credentialFieldName + `["']?\s*[:=]\s*)(?:(?:bearer|basic)\s+[^\s,;]+|"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s,;&}\]]+)`)
 	sensitiveBodyFieldPattern     = regexp.MustCompile(`(?i)` + credentialFieldName + `(?:\\*["'])?\s*[:=]`)
 	authorizationLogPattern       = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s,;]+`)
+	bodyAuthorizationPattern      = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([a-z0-9._~+/$=-]+)`)
 	opaqueCredentialLogPattern    = regexp.MustCompile(`\b(?:devin-session-token(?:\$|%24)[A-Za-z0-9._+/=$-]+|sk-[A-Za-z0-9._-]{16,}|ya29\.[A-Za-z0-9._-]+|1//[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)`)
 	urlUserinfoLogPattern         = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
 	diagnosticStatusPattern       = regexp.MustCompile(`(?i)\bstatus(?:\s+code)?\s*[:=]?\s*([1-5][0-9]{2})\b`)
@@ -53,11 +56,30 @@ func SafeDiagnosticForLog(message string) string {
 // RedactBodyForLog omits a body containing credential markers. A credential
 // value can span nested or escaped JSON, so a partial excerpt is unsafe.
 func RedactBodyForLog(body []byte) []byte {
-	if sensitiveBodyFieldPattern.Match(body) || authorizationLogPattern.Match(body) ||
-		opaqueCredentialLogPattern.Match(body) || urlUserinfoLogPattern.Match(body) {
+	if sensitiveBodyFieldPattern.Match(body) || opaqueCredentialLogPattern.Match(body) ||
+		urlUserinfoLogPattern.Match(body) || bodyHasAuthorizationValue(body) {
 		return []byte(`{"redacted":"credential material"}`)
 	}
 	return body
+}
+
+func bodyHasAuthorizationValue(body []byte) bool {
+	for _, match := range bodyAuthorizationPattern.FindAllSubmatch(body, -1) {
+		if bytes.EqualFold(match[1], []byte("bearer")) {
+			return true
+		}
+		// Bare Basic credentials use Devin's key-key form or an encoded user:password.
+		value := match[2]
+		mid := len(value) / 2
+		if mid > 0 && value[mid] == '-' && bytes.Equal(value[:mid], value[mid+1:]) {
+			return true
+		}
+		decoded, err := base64.RawStdEncoding.DecodeString(string(bytes.TrimRight(value, "=")))
+		if err == nil && bytes.IndexByte(decoded, ':') >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // SafeErrorDiagnostic extracts only allowlisted failure signals from an

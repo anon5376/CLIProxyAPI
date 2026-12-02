@@ -2347,8 +2347,10 @@ func TestDevinExecutorRequestLogRedactsCredentials(t *testing.T) {
 	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fake-devin-session"}}
 	exec := NewDevinExecutor(&config.Config{})
 	for _, tc := range []struct{ name, prompt, secret string }{
-		{"ordinary", "Keep this context.", ""},
+		{"ordinary", "Explain the basic steps.", ""},
 		{"bearer", "Bearer fake-bearer-from-request", "fake-bearer-from-request"},
+		{"HTTP Basic", "Basic dGVzdDpmYWtl", "dGVzdDpmYWtl"},
+		{"Devin Basic", "Basic fake-api-token-fake-api-token", "fake-api-token"},
 		{"embedded JSON", `{"refresh_token":"fake-refresh-from-request"}`, "fake-refresh-from-request"},
 		{"API key", "api_key=fake-key-from-request", "fake-key-from-request"},
 		{"Devin session", "devin-session-token$fake-session-from-request", "fake-session-from-request"},
